@@ -12,15 +12,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project
-        run: |
-          ZIP=$(ls *.zip | head -1)
-          echo "Using $ZIP"
-          unzip -q "$ZIP" -d app
-          APP_DIR=$(dirname "$(find app -name package.json -not -path '*/node_modules/*' | head -1)")
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
-          ls -la "$APP_DIR"
-
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -30,12 +21,24 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install dependencies
-        working-directory: ${{ env.APP_DIR }}
-        run: npm install
+      - name: Unzip and build
+        run: |
+          set -e
+          ZIP=$(ls *.zip | head -1)
+          echo "Using $ZIP"
+          unzip -q "$ZIP" -d app
+          APP_DIR=$(dirname "$(find app -name package.json -not -path '*/node_modules/*' | head -1)")
+          cd "$APP_DIR"
+          npm install
+          npx cap add android
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/"
 
-      - name: Add Android platform
-        working-directory: ${{ env.APP_DIR }}
-        run: npx cap add android
-
-      - name: Sync web files
+      - uses: actions/upload-artifact@v4
+        with:
+          name: futsal-results-apk
+          path: out/app-debug.apk
