@@ -1,5 +1,4 @@
-
-name: Build APK
+name: Build release APK
 
 on:
   push:
@@ -9,6 +8,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_PASS: ${{ secrets.KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -21,24 +25,50 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Unzip and build
+      - name: Install dependencies
+        run: npm install
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Sync web files
+        run: npx cap sync android
+
+      - name: Version for store
+        run: |
+          VN=$(grep -oP 'app\.js\?v=\K[0-9.]+' www/index.html | head -1)
+          [ -n "$VN" ] || VN=1.0
+          VC=$(( $(date +%s) / 60 ))
+          F=android/app/build.gradle
+          sed -i "s/versionCode [0-9]*/versionCode $VC/; s/versionName \"[^\"]*\"/versionName \"$VN\"/" $F
+          grep -n "versionCode\|versionName" $F
+
+      - name: Build release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Sign APK (release)
+        if: ${{ env.KS_B64 != '' }}
+        working-directory: android/app/build/outputs/apk/release
         run: |
           set -e
-          ZIP=$(ls *.zip | head -1)
-          echo "Using $ZIP"
-          unzip -q "$ZIP" -d app
-          APP_DIR=$(dirname "$(find app -name package.json -not -path '*/node_modules/*' | head -1)")
-          cd "$APP_DIR"
-          npm install
-          npx cap add android
-          npx cap sync android
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug
-          mkdir -p "$GITHUB_WORKSPACE/out"
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/"
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -f -p 4 app-release-unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KS_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out results-release.apk aligned.apk
+          "$BT/apksigner" verify --print-certs results-release.apk
+          rm -f "$RUNNER_TEMP/release.jks" aligned.apk app-release-unsigned.apk
 
-      - uses: actions/upload-artifact@v4
+      - name: Stop if signing secrets are missing
+        if: ${{ env.KS_B64 == '' }}
+        run: |
+          echo "::error::Release signing secrets are missing (KEYSTORE_BASE64, KEY_ALIAS, KEYSTORE_PASSWORD, KEY_PASSWORD). See README."
+          exit 1
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          name: futsal-results-apk
-          path: out/app-debug.apk
+          name: futsal-results-release-apk
+          path: android/app/build/outputs/apk/release/results-release.apk
